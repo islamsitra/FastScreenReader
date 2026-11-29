@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">قارئ الشاشة السريع</string>
+    <string name="accessibility_desc">قارئ شاشة خفيف وسريع بأيقونة عائمة لقراءة النصوص من أي تطبيق</string>
+</resources>
