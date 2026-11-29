@@ -18,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import java.util.Locale
@@ -258,10 +259,13 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     }
 
     private fun selectAndReadAt(x: Int, y: Int) {
-        val root = rootInActiveWindow ?: return
-        val node = bestNodeAt(root, x, y) ?: return
+        val node = bestNodeAtAcrossWindows(x, y) ?: return
         val text = textOf(node)
-        if (text.isEmpty() || text.length <= 1) return
+        if (text.isEmpty() || text.length <= 1) {
+            // عنصر مرسوم من غير أي نص (لعبة مثلا): بلاغ قصير بدل الصمت
+            speak("مفيش نص هنا")
+            return
+        }
         val r = Rect()
         try {
             node.getBoundsInScreen(r)
@@ -271,13 +275,48 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         speakFullScreen(text) // يقفل أي قراءة شغالة ويبدأ الجديد
     }
 
+    // دور في كل النوافذ (مش بس النشطة) من الأعلى طبقة للأقل — مهم لتطبيقات زي يوتيوب
+    private fun bestNodeAtAcrossWindows(x: Int, y: Int): AccessibilityNodeInfo? {
+        val wins = try { windows } catch (_: Exception) { null }
+        if (wins != null && wins.isNotEmpty()) {
+            val sorted = wins
+                .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+                .sortedByDescending { it.layer }
+            // أولاً: أعمق عنصر فيه نص أو وصف في أعلى نافذة تحتوي النقطة
+            for (w in sorted) {
+                val root = try { w.root } catch (_: Exception) { null } ?: continue
+                if (root.packageName == packageName) continue // نتجاهل نوافذ تطبيقنا نفسه
+                val hit = bestNodeAt(root, x, y)
+                if (hit != null && hasAnyText(hit)) return hit
+            }
+            // ثانياً: أي عنصر في النقطة (هنلمّ نص الشجرة تحته في textOf)
+            for (w in sorted) {
+                val root = try { w.root } catch (_: Exception) { null } ?: continue
+                if (root.packageName == packageName) continue
+                val hit = bestNodeAt(root, x, y)
+                if (hit != null) return hit
+            }
+            return null
+        }
+        val root = rootInActiveWindow ?: return null
+        return bestNodeAt(root, x, y)
+    }
+
+    private fun hasAnyText(n: AccessibilityNodeInfo): Boolean {
+        if (!n.text.isNullOrEmpty()) return true
+        if (!n.contentDescription.isNullOrEmpty()) return true
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !n.hintText.isNullOrEmpty()) return true
+        if (android.os.Build.VERSION.SDK_INT >= 28 && !n.tooltipText.isNullOrEmpty()) return true
+        return false
+    }
+
     // أعمق عنصر في النقطة دي، ولو مفيهوش نص يطلع لأقرب أب فيه نص
     private fun bestNodeAt(root: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo? {
         val deepest = findNodeAt(root, x, y) ?: return null
         var cur: AccessibilityNodeInfo? = deepest
         var steps = 0
         while (cur != null && steps < 6) {
-            if (!cur.text.isNullOrEmpty() || !cur.contentDescription.isNullOrEmpty()) return cur
+            if (hasAnyText(cur)) return cur
             cur = cur.parent
             steps++
         }
@@ -290,6 +329,9 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             node.getBoundsInScreen(rect)
         } catch (_: Exception) { return null }
         if (!rect.contains(x, y)) return null
+        try {
+            if (!node.isVisibleToUser) return null
+        } catch (_: Exception) {}
         for (i in node.childCount - 1 downTo 0) {
             val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
             val hit = findNodeAt(child, x, y)
@@ -299,8 +341,11 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     }
 
     private fun textOf(n: AccessibilityNodeInfo): String {
-        val own = n.text?.toString() ?: n.contentDescription?.toString()
-        if (!own.isNullOrEmpty()) return own
+        if (!n.text.isNullOrEmpty()) return n.text.toString()
+        if (!n.contentDescription.isNullOrEmpty()) return n.contentDescription.toString()
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !n.hintText.isNullOrEmpty()) return n.hintText.toString()
+        if (android.os.Build.VERSION.SDK_INT >= 28 && !n.tooltipText.isNullOrEmpty()) return n.tooltipText.toString()
+        // مفيش نص مباشر: لمّ نص الشجرة الصغيرة تحته (عنوان الفيديو وقناة ومدة مثلا)
         return extractTextAndHighlight(n)
     }
 
@@ -407,6 +452,21 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     }
 
     private fun readActiveScreen() {
+        val wins = try { windows } catch (_: Exception) { null }
+        if (wins != null) {
+            val sorted = wins
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedByDescending { it.layer }
+            for (w in sorted) {
+                val root = try { w.root } catch (_: Exception) { null } ?: continue
+                if (root.packageName == packageName) continue
+                val fullText = extractTextAndHighlight(root)
+                if (fullText.isNotEmpty()) {
+                    speakFullScreen(fullText)
+                    return
+                }
+            }
+        }
         val rootNode = rootInActiveWindow
         if (rootNode != null) {
             val fullText = extractTextAndHighlight(rootNode)
@@ -415,6 +475,8 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             } else {
                 speak("لا يوجد نص قابل للقراءة هنا")
             }
+        } else {
+            speak("لا يوجد نص قابل للقراءة هنا")
         }
     }
 
