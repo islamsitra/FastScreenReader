@@ -65,7 +65,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
         // 2. أيقونة الميكروفون (الكتابة بالصوت بدون كيبورد)
         micIcon = ImageButton(this).apply {
-            setImageResource(android.R.drawable.ic_menu_mic)
+            setImageResource(R.drawable.ic_mic)
             background = createCircleDrawable("#DD607D8B") // رمادي هادئ
             setPadding(24, 24, 24, 24)
             elevation = 10f
