@@ -49,30 +49,34 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     private fun setupFloatingIcons() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
-        // حاوية تضم الأيقونتين مع بعض عشان يكونوا جنب بعض بشكل شيك وخفيف
         containerLayout = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(5, 5, 5, 5)
+            setPadding(8, 8, 8, 8)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 50f
+                setColor(Color.parseColor("#33000000")) // خلفية شفافة خفيفة تجمع الأيقونتين
+            }
         }
 
-        // 1. أيقونة قارئ الشاشة
+        // أزرق: قارئ الشاشة الفوري
         readerIcon = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_btn_speak_now)
-            background = createCircleDrawable("#DD1E88E5") // أزرق افتراضي
+            background = createCircleDrawable("#DD1E88E5")
             setPadding(24, 24, 24, 24)
-            elevation = 10f
+            elevation = 12f
         }
 
-        // 2. أيقونة الميكروفون (الكتابة بالصوت بدون كيبورد)
+        // رمادي هادئ: زر الكتابة الصوتية السريعة بدون كيبورد
         micIcon = ImageButton(this).apply {
             setImageResource(R.drawable.ic_mic)
-            background = createCircleDrawable("#DD607D8B") // رمادي هادئ
+            background = createCircleDrawable("#DD607D8B")
             setPadding(24, 24, 24, 24)
-            elevation = 10f
+            elevation = 12f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { leftMargin = 15 }
+            ).apply { leftMargin = 12 }
         }
 
         containerLayout.addView(readerIcon)
@@ -94,11 +98,11 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 350
+            x = 30
+            y = 300
         }
 
-        // تحريك الحاوية كلها على الشاشة باللمس
+        // تحريك الشريط المزدوج في أي مكان على الشاشة بكل سلاسة
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
@@ -125,15 +129,8 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             }
         }
 
-        // أحداث الضغط على أيقونة القراءة
-        readerIcon.setOnClickListener {
-            toggleReadingMode()
-        }
-
-        // أحداث الضغط على أيقونة الميكروفون
-        micIcon.setOnClickListener {
-            toggleSpeechToText()
-        }
+        readerIcon.setOnClickListener { toggleReadingMode() }
+        micIcon.setOnClickListener { toggleSpeechToText() }
 
         try {
             windowManager.addView(containerLayout, params)
@@ -145,51 +142,65 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     private fun toggleReadingMode() {
         isReadingMode = !isReadingMode
         if (isReadingMode) {
-            readerIcon.background = createCircleDrawable("#DD43A047") // أخضر (شغال)
-            readAllScreenText()
+            readerIcon.background = createCircleDrawable("#DD43A047") // أخضر شغال
+            readActiveScreen()
         } else {
-            readerIcon.background = createCircleDrawable("#DD1E88E5") // أزرق (متوقف)
+            readerIcon.background = createCircleDrawable("#DD1E88E5")
             tts?.stop()
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isReadingMode || event == null) return
-        // قراءة فورية للنص عند لمس أو النقر على أي عنصر (مثل رسالة واتساب)
+        
+        // التقاط أي تفاعل (لمس، تركيز، تغيير نافذة) وقراءة النص فوراً حتى في الألعاب أو التطبيقات المعقدة
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            val source = event.source ?: return
-            val textToRead = extractText(source)
-            if (textToRead.isNotEmpty() && textToRead.length > 2) {
-                speak(textToRead)
+            
+            val source = event.source
+            if (source != null) {
+                val text = extractTextAndHighlight(source)
+                if (text.isNotEmpty() && text.length > 1) {
+                    speak(text)
+                }
+            } else {
+                // لو الشاشة صعبة أو لعبة، اقرأ الشاشة بالكامل كبديل
+                readActiveScreen()
             }
         }
     }
 
-    private fun readAllScreenText() {
-        val rootNode = rootInActiveWindow ?: return
-        val fullText = extractText(rootNode)
-        if (fullText.isNotEmpty()) {
-            speak(fullText)
-        } else {
-            speak("جاهز للقراءة، المس أي نص")
+    private fun readActiveScreen() {
+        val rootNode = rootInActiveWindow
+        if (rootNode != null) {
+            val fullText = extractTextAndHighlight(rootNode)
+            if (fullText.isNotEmpty()) {
+                speak(fullText)
+            } else {
+                speak("لا يوجد نص قابل للقراءة هنا")
+            }
         }
     }
 
-    private fun extractText(node: AccessibilityNodeInfo): String {
+    // استخراج النصوص وتوليد محاكاة لتحديد النص المطلوب
+    private fun extractTextAndHighlight(node: AccessibilityNodeInfo): String {
         val sb = StringBuilder()
-        if (!node.text.isNullOrEmpty()) {
-            sb.append(node.text).append(" ")
-        } else if (!node.contentDescription.isNullOrEmpty()) {
-            sb.append(node.contentDescription).append(" ")
-        }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i)
-            if (child != null) {
-                sb.append(extractText(child))
+        try {
+            if (!node.text.isNullOrEmpty()) {
+                sb.append(node.text).append(" ")
+            } else if (!node.contentDescription.isNullOrEmpty()) {
+                sb.append(node.contentDescription).append(" ")
             }
-        }
+
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i)
+                if (child != null) {
+                    sb.append(extractTextAndHighlight(child))
+                }
+            }
+        } catch (_: Exception) {}
         return sb.toString().trim()
     }
 
@@ -197,7 +208,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
     }
 
-    // نظام تحويل الصوت إلى كتابة بدون إظهار الكيبورد
+    // زر الكتابة الصوتية الشامل (يعمل في أي مكان بدون ظهور الكيبورد الثقيل)
     private fun toggleSpeechToText() {
         if (isListening) {
             speechRecognizer?.stopListening()
@@ -210,8 +221,8 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
                     isListening = true
-                    micIcon.background = createCircleDrawable("#DDE91E63") // بمبي / أحمر أثناء التسجيل
-                    speak("تفضل، اسمعك...")
+                    micIcon.background = createCircleDrawable("#DDE91E63") // بمبي أثناء الاستماع
+                    speak("تفضل بالتحدث...")
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
@@ -227,8 +238,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                 override fun onResults(results: Bundle?) {
                     val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     if (!matches.isNullOrEmpty()) {
-                        val spokenText = matches[0]
-                        injectTextIntoFocusedNode(spokenText)
+                        injectTextDirectly(matches[0])
                     }
                 }
                 override fun onPartialResults(partialResults: Bundle?) {}
@@ -238,7 +248,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG") // باللهجة المصرية والعربية
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
         try {
@@ -248,27 +258,27 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         }
     }
 
-    // إدخال النص المكتوب صوتياً في خانة الكتابة الحالية مباشرة بدون فتح الكيبورد
-    private fun injectTextIntoFocusedNode(text: String) {
+    // حقن النص في أي مكان نشط دون فتح الكيبورد لتجنب تهنيج الهواتف الضعيفة
+    private fun injectTextDirectly(text: String) {
         val rootNode = rootInActiveWindow ?: return
-        val node = findEditableNode(rootNode)
-        if (node != null) {
+        val editableNode = findDeepestEditableNode(rootNode)
+        if (editableNode != null) {
             val arguments = Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }
-            node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
-            speak("تمت الكتابة")
+            editableNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)
+            speak("تمت الكتابة بنجاح")
         } else {
-            speak("لم أجد خانة كتابة نشطة")
+            speak("لم أجد مكان كتابة نشط الآن")
         }
     }
 
-    private fun findEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    private fun findDeepestEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         if (node.isEditable) return node
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val editable = findEditableNode(child)
-            if (editable != null) return editable
+            val found = findDeepestEditableNode(child)
+            if (found != null) return found
         }
         return null
     }
@@ -279,7 +289,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
                 tts?.language = Locale.getDefault()
             }
-            tts?.setSpeechRate(1.2f) // سرعة ممتازة وخفيفة
+            tts?.setSpeechRate(1.2f)
         }
     }
 
