@@ -47,8 +47,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val btnMic = Button(this).apply {
+            text = "3. تفعيل إذن الميكروفون (للكتابة بالصوت)"
+            setOnClickListener {
+                androidx.core.app.ActivityCompat.requestPermissions(
+                    this@MainActivity,
+                    arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                    100
+                )
+            }
+        }
+
         val guide = TextView(this).apply {
-            text = "\nطريقة الاستخدام:\n- بعد التفعيل ستظهر أيقونة زرقاء عائمة.\n- اسحبها لأي مكان على الشاشة.\n- اضغط عليها ضغطة واحدة لتتحول للأخضر وتقرأ الشاشة أو أي نص تلمسه.\n- اضغط مرة أخرى لإيقاف القراءة."
+            text = "\nطريقة الاستخدام:\n- بعد التفعيل ستظهر أيقونتان عائمتان جنب بعض.\n- اسحبهما لأي مكان على الشاشة.\n- الأيقونة الزرقاء: اضغط عليها لتقرأ الشاشة أو أي نص تلمسه، واضغط مرة أخرى للإيقاف.\n- أيقونة الميكروفون: اضغط عليها واتكلم، وهيتكتب كلامك في خانة الكتابة المفتوحة من غير كيبورد."
             textSize = 14f
             setPadding(0, 40, 0, 0)
         }
@@ -56,7 +67,20 @@ class MainActivity : AppCompatActivity() {
         layout.addView(title)
         layout.addView(btnOverlay)
         layout.addView(btnAccessibility)
+        layout.addView(btnMic)
         layout.addView(guide)
         setContentView(layout)
+
+        // اطلب إذن الميكروفون تلقائياً أول تشغيل عشان الكتابة بالصوت تشتغل
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            androidx.core.app.ActivityCompat.requestPermissions(
+                this,
+                arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                100
+            )
+        }
     }
 }
