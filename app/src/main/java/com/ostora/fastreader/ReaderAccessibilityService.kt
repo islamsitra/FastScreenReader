@@ -4,14 +4,17 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -31,10 +34,26 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     private var speechRecognizer: SpeechRecognizer? = null
     private var isReadingMode = false
     private var isListening = false
+    private var isFullReading = false
+    private var highlightView: View? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         tts = TextToSpeech(this, this)
+        // لما القراءة الكاملة تخلص (حتى لو المستخدم خرج من التطبيق) نصفر العلامة
+        tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId == "full_read") isFullReading = false
+            }
+            @Deprecated("deprecated")
+            override fun onError(utteranceId: String?) {
+                if (utteranceId == "full_read") isFullReading = false
+            }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (utteranceId == "full_read") isFullReading = false
+            }
+        })
         setupFloatingIcons()
     }
 
@@ -139,6 +158,54 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         }
     }
 
+    private fun overlayWindowType(): Int {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    // تحديد العنصر الملموس بمستطيل أبيض شفاف فوقه لثواني
+    private fun showHighlight(node: AccessibilityNodeInfo) {
+        val rect = Rect()
+        try {
+            node.getBoundsInScreen(rect)
+        } catch (_: Exception) { return }
+        if (rect.width() <= 0 || rect.height() <= 0) return
+        removeHighlight()
+        val v = View(this).apply {
+            setBackgroundColor(Color.argb(110, 255, 255, 255)) // أبيض شفاف
+        }
+        val p = WindowManager.LayoutParams(
+            rect.width(),
+            rect.height(),
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = rect.left
+            y = rect.top
+        }
+        try {
+            windowManager.addView(v, p)
+            highlightView = v
+            v.postDelayed({ removeHighlight() }, 3000)
+        } catch (_: Exception) {}
+    }
+
+    private fun removeHighlight() {
+        highlightView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {}
+        }
+        highlightView = null
+    }
+
     private fun toggleReadingMode() {
         isReadingMode = !isReadingMode
         if (isReadingMode) {
@@ -146,12 +213,16 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             readActiveScreen()
         } else {
             readerIcon.background = createCircleDrawable("#DD1E88E5")
+            isFullReading = false
             tts?.stop()
+            removeHighlight()
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isReadingMode || event == null) return
+        // أثناء القراءة الكاملة (حتى في الخلفية) منسمحش لأي حدث يقطعها
+        if (isFullReading) return
         
         // التقاط أي تفاعل (لمس، تركيز، تغيير نافذة) وقراءة النص فوراً حتى في الألعاب أو التطبيقات المعقدة
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
@@ -163,6 +234,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             if (source != null) {
                 val text = extractTextAndHighlight(source)
                 if (text.isNotEmpty() && text.length > 1) {
+                    showHighlight(source) // تحديد أبيض على العنصر الملموس
                     speak(text)
                 }
             } else {
@@ -177,7 +249,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         if (rootNode != null) {
             val fullText = extractTextAndHighlight(rootNode)
             if (fullText.isNotEmpty()) {
-                speak(fullText)
+                speakFullScreen(fullText)
             } else {
                 speak("لا يوجد نص قابل للقراءة هنا")
             }
@@ -206,6 +278,14 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
     private fun speak(text: String) {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
+    }
+
+    // قراءة الشاشة كاملة وتستمر في الخلفية لحد ما تخلص حتى لو المستخدم خرج من التطبيق
+    private fun speakFullScreen(text: String) {
+        isFullReading = true
+        val params = Bundle()
+        params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "full_read")
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "full_read")
     }
 
     // زر الكتابة الصوتية الشامل (يعمل في أي مكان بدون ظهور الكيبورد الثقيل)
@@ -294,7 +374,9 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     }
 
     override fun onInterrupt() {
+        isFullReading = false
         tts?.stop()
+        removeHighlight()
     }
 
     override fun onDestroy() {
@@ -304,6 +386,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                 windowManager.removeView(containerLayout)
             } catch (_: Exception) {}
         }
+        removeHighlight()
         speechRecognizer?.destroy()
         tts?.shutdown()
     }
