@@ -41,19 +41,28 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             setImageResource(android.R.drawable.ic_btn_speak_now)
             background = createCircleDrawable("#DD1E88E5")
             setPadding(30, 30, 30, 30)
-            elevation = 12f
+            elevation = 20f
+        }
+
+        // استخدام نوع نافذة متوافق تماماً مع خدمات الوصول لضمان الظهور الفوري
+        val WINDOW_TYPE = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        } else {
+            WindowManager.LayoutParams.TYPE_PHONE
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WINDOW_TYPE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 40
-            y = 350
+            x = 50
+            y = 400
         }
 
         var initialX = 0
@@ -73,7 +82,9 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                 MotionEvent.ACTION_MOVE -> {
                     params.x = initialX + (event.rawX - initialTouchX).toInt()
                     params.y = initialY + (event.rawY - initialTouchY).toInt()
-                    windowManager.updateViewLayout(floatingIcon, params)
+                    try {
+                        windowManager.updateViewLayout(floatingIcon, params)
+                    } catch (_: Exception) {}
                     true
                 }
                 MotionEvent.ACTION_UP -> {
@@ -88,7 +99,11 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
             }
         }
 
-        windowManager.addView(floatingIcon, params)
+        try {
+            windowManager.addView(floatingIcon, params)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
     }
 
     private fun toggleReadingMode() {
