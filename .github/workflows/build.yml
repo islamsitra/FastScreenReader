@@ -5,6 +5,9 @@ on:
     branches: [ "main", "master" ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,8 +24,16 @@ jobs:
         gradle-version: '8.5'
     - name: Build Debug APK
       run: gradle assembleDebug --no-daemon
+    - name: Rename APK
+      run: cp app/build/outputs/apk/debug/app-debug.apk FastScreenReader.apk
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
         name: FastScreenReader-APK
-        path: app/build/outputs/apk/debug/app-debug.apk
+        path: FastScreenReader.apk
+    - name: Publish Release
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: v1.1
+        name: FastScreenReader v1.1
+        files: FastScreenReader.apk
