@@ -36,6 +36,14 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
     private var isListening = false
     private var isFullReading = false
     private var highlightView: View? = null
+    private var interceptorView: View? = null
+    private var selectedRect: Rect? = null
+    private var pendingActivate = false
+    private var downX = 0f
+    private var downY = 0f
+    private var lastExploreX = 0f
+    private var lastExploreY = 0f
+    private var lastExploreTime = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -44,14 +52,14 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) {
-                if (utteranceId == "full_read") isFullReading = false
+                if (utteranceId == "read") isFullReading = false
             }
             @Deprecated("deprecated")
             override fun onError(utteranceId: String?) {
-                if (utteranceId == "full_read") isFullReading = false
+                if (utteranceId == "read") isFullReading = false
             }
             override fun onError(utteranceId: String?, errorCode: Int) {
-                if (utteranceId == "full_read") isFullReading = false
+                if (utteranceId == "read") isFullReading = false
             }
         })
         setupFloatingIcons()
@@ -166,7 +174,154 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         }
     }
 
-    // تحديد العنصر الملموس بمستطيل أبيض شفاف فوقه لثواني
+    // طبقة شفافة تغطي الشاشة في وضع القراءة: لمسة = تحديد أحمر + قراءة، لمسة تانية على نفس العنصر = تفعيل
+    private fun addTouchInterceptor() {
+        if (interceptorView != null) return
+        val v = View(this)
+        val p = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        v.setOnTouchListener { _, event ->
+            handleInterceptorTouch(event)
+            true
+        }
+        try {
+            windowManager.addView(v, p)
+            interceptorView = v
+            // خلي شريط الأيقونات فوق الطبقة الشفافة عشان يفضل شغال
+            if (::containerLayout.isInitialized) {
+                try {
+                    windowManager.removeView(containerLayout)
+                } catch (_: Exception) {}
+                try {
+                    windowManager.addView(containerLayout, containerLayout.layoutParams)
+                } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun removeTouchInterceptor() {
+        interceptorView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {}
+        }
+        interceptorView = null
+    }
+
+    private fun handleInterceptorTouch(event: MotionEvent) {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.rawX
+                downY = event.rawY
+                lastExploreX = event.rawX
+                lastExploreY = event.rawY
+                lastExploreTime = event.eventTime
+                val sel = selectedRect
+                pendingActivate = sel != null && sel.contains(event.rawX.toInt(), event.rawY.toInt())
+                if (!pendingActivate) {
+                    // أول لمسة على عنصر جديد: تحديد أحمر وقراءة فوراً من غير تفعيل
+                    selectAndReadAt(event.rawX.toInt(), event.rawY.toInt())
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                // استكشاف بالسحب: اقرأ اللي تحت الإصبع أول بأول
+                val dx = abs(event.rawX - lastExploreX)
+                val dy = abs(event.rawY - lastExploreY)
+                if ((dx > 60 || dy > 60) && event.eventTime - lastExploreTime > 250) {
+                    lastExploreX = event.rawX
+                    lastExploreY = event.rawY
+                    lastExploreTime = event.eventTime
+                    pendingActivate = false
+                    selectAndReadAt(event.rawX.toInt(), event.rawY.toInt())
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                val moved = abs(event.rawX - downX) + abs(event.rawY - downY)
+                if (pendingActivate && moved < 40) {
+                    // لمسة تانية على نفس العنصر المحدد: فعّله فعلاً
+                    pendingActivate = false
+                    selectedRect = null
+                    isFullReading = false
+                    tts?.stop()
+                    removeHighlight()
+                    activateNodeAt(event.rawX.toInt(), event.rawY.toInt())
+                }
+                pendingActivate = false
+            }
+        }
+    }
+
+    private fun selectAndReadAt(x: Int, y: Int) {
+        val root = rootInActiveWindow ?: return
+        val node = bestNodeAt(root, x, y) ?: return
+        val text = textOf(node)
+        if (text.isEmpty() || text.length <= 1) return
+        val r = Rect()
+        try {
+            node.getBoundsInScreen(r)
+        } catch (_: Exception) { return }
+        selectedRect = r
+        showHighlight(node)
+        speakFullScreen(text) // يقفل أي قراءة شغالة ويبدأ الجديد
+    }
+
+    // أعمق عنصر في النقطة دي، ولو مفيهوش نص يطلع لأقرب أب فيه نص
+    private fun bestNodeAt(root: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo? {
+        val deepest = findNodeAt(root, x, y) ?: return null
+        var cur: AccessibilityNodeInfo? = deepest
+        var steps = 0
+        while (cur != null && steps < 6) {
+            if (!cur.text.isNullOrEmpty() || !cur.contentDescription.isNullOrEmpty()) return cur
+            cur = cur.parent
+            steps++
+        }
+        return deepest
+    }
+
+    private fun findNodeAt(node: AccessibilityNodeInfo, x: Int, y: Int): AccessibilityNodeInfo? {
+        val rect = Rect()
+        try {
+            node.getBoundsInScreen(rect)
+        } catch (_: Exception) { return null }
+        if (!rect.contains(x, y)) return null
+        for (i in node.childCount - 1 downTo 0) {
+            val child = try { node.getChild(i) } catch (_: Exception) { null } ?: continue
+            val hit = findNodeAt(child, x, y)
+            if (hit != null) return hit
+        }
+        return node
+    }
+
+    private fun textOf(n: AccessibilityNodeInfo): String {
+        val own = n.text?.toString() ?: n.contentDescription?.toString()
+        if (!own.isNullOrEmpty()) return own
+        return extractTextAndHighlight(n)
+    }
+
+    // تفعيل العنصر في النقطة دي: أقرب عنصر قابل للضغط (هو أو أبوه)
+    private fun activateNodeAt(x: Int, y: Int) {
+        val root = rootInActiveWindow ?: return
+        var cur: AccessibilityNodeInfo? = findNodeAt(root, x, y)
+        var steps = 0
+        while (cur != null && steps < 8) {
+            if (cur.isClickable) {
+                try {
+                    cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                } catch (_: Exception) {}
+                return
+            }
+            cur = cur.parent
+            steps++
+        }
+    }
+
+    // تحديد العنصر الملموس بمستطيل أحمر شفاف فوقه (يفضل ظاهر طول ما هو مختار)
     private fun showHighlight(node: AccessibilityNodeInfo) {
         val rect = Rect()
         try {
@@ -175,7 +330,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         if (rect.width() <= 0 || rect.height() <= 0) return
         removeHighlight()
         val v = View(this).apply {
-            setBackgroundColor(Color.argb(110, 255, 255, 255)) // أبيض شفاف
+            setBackgroundColor(Color.argb(110, 255, 0, 0)) // مربع أحمر شفاف
         }
         val p = WindowManager.LayoutParams(
             rect.width(),
@@ -193,7 +348,6 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         try {
             windowManager.addView(v, p)
             highlightView = v
-            v.postDelayed({ removeHighlight() }, 3000)
         } catch (_: Exception) {}
     }
 
@@ -210,36 +364,44 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         isReadingMode = !isReadingMode
         if (isReadingMode) {
             readerIcon.background = createCircleDrawable("#DD43A047") // أخضر شغال
+            addTouchInterceptor()
             readActiveScreen()
         } else {
             readerIcon.background = createCircleDrawable("#DD1E88E5")
             isFullReading = false
+            selectedRect = null
+            pendingActivate = false
             tts?.stop()
+            removeTouchInterceptor()
             removeHighlight()
         }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!isReadingMode || event == null) return
-        // أثناء القراءة الكاملة (حتى في الخلفية) منسمحش لأي حدث يقطعها
+
+        // ضغطة برمجية (اللمسة التانية على نفس العنصر): وقف القراءة واشيل التحديد، التطبيق هيتصرف
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            isFullReading = false
+            selectedRect = null
+            tts?.stop()
+            removeHighlight()
+            return
+        }
+
+        // أثناء قراءة جارية (حتى في الخلفية) تجاهل باقي الأحداث عشان ما تتقطعش
         if (isFullReading) return
-        
-        // التقاط أي تفاعل (لمس، تركيز، تغيير نافذة) وقراءة النص فوراً حتى في الألعاب أو التطبيقات المعقدة
-        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_FOCUSED ||
-            event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
+
+        // التقاط تغييرات المحتوى (رسائل جديدة، شاشة اتفتحت) وقراءتها
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-            
+
             val source = event.source
             if (source != null) {
                 val text = extractTextAndHighlight(source)
                 if (text.isNotEmpty() && text.length > 1) {
-                    showHighlight(source) // تحديد أبيض على العنصر الملموس
-                    speak(text)
+                    speakFullScreen(text)
                 }
-            } else {
-                // لو الشاشة صعبة أو لعبة، اقرأ الشاشة بالكامل كبديل
-                readActiveScreen()
             }
         }
     }
@@ -280,12 +442,12 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, null)
     }
 
-    // قراءة الشاشة كاملة وتستمر في الخلفية لحد ما تخلص حتى لو المستخدم خرج من التطبيق
+    // قراءة أي نص (لمسة أو شاشة كاملة) وتستمر في الخلفية لحد ما تخلص حتى لو المستخدم خرج من التطبيق
     private fun speakFullScreen(text: String) {
         isFullReading = true
         val params = Bundle()
-        params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "full_read")
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "full_read")
+        params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, "read")
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "read")
     }
 
     // زر الكتابة الصوتية الشامل (يعمل في أي مكان بدون ظهور الكيبورد الثقيل)
@@ -375,7 +537,9 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
 
     override fun onInterrupt() {
         isFullReading = false
+        selectedRect = null
         tts?.stop()
+        removeTouchInterceptor()
         removeHighlight()
     }
 
@@ -386,6 +550,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                 windowManager.removeView(containerLayout)
             } catch (_: Exception) {}
         }
+        removeTouchInterceptor()
         removeHighlight()
         speechRecognizer?.destroy()
         tts?.shutdown()
