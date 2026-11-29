@@ -302,7 +302,7 @@ class ReaderAccessibilityService : AccessibilityService(), TextToSpeech.OnInitLi
                 override fun onReadyForSpeech(params: Bundle?) {
                     isListening = true
                     micIcon.background = createCircleDrawable("#DDE91E63") // بمبي أثناء الاستماع
-                    speak("تفضل بالتحدث...")
+                    // بدون أي رد صوتي: يبدأ الاستماع على طول
                 }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(rmsdB: Float) {}
